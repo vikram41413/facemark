@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0f1f"><title>FaceMark • Admin Portal</title>
+<link rel="icon" href="icon-192.png"><link rel="stylesheet" href="style.css"></head><body>
+<header><div class="brand"><img src="icon-192.png" alt=""><div><h1>FaceMark Admin</h1><small class="mu">Student management</small></div></div>
+<div class="hr"><a class="pill" href="index.html">← Attendance</a><button id="out" class="pill" hidden>Logout</button></div></header>
+<main>
+<section id="login" class="card narrow"><h2>🔐 Staff Login</h2><p class="mu" style="margin-bottom:10px">Only Admin or Head of Department can sign in.</p>
+<input id="em" type="email" placeholder="Email" autocomplete="username"><input id="pw" type="password" placeholder="Password" autocomplete="current-password">
+<p id="err"></p><button class="btn" id="lg">Login</button></section>
+
+<div id="panel" hidden>
+<p class="mu" id="who" style="margin-bottom:12px"></p>
+<div class="grid"><div class="card"><div class="n" id="n1">0</div><small class="mu">Students</small></div><div class="card"><div class="n" id="n2">0</div><small class="mu">Attendance records</small></div></div>
+<div class="cols">
+<div class="card"><h2 id="ft">➕ Add Student</h2><p class="mu" id="fh" hidden style="margin-bottom:10px"></p>
+<input id="nm" placeholder="Full name"><input id="rl" placeholder="Roll number (must be unique)">
+<div class="two"><select id="co"></select><select id="sm"></select></div>
+<input id="tel" placeholder="Phone (optional)" inputmode="tel">
+<div class="cam"><video id="v" playsinline muted></video><div class="ph" id="cph">Camera is off</div></div>
+<button class="btn g" id="cam">🎥 Start camera</button><button class="btn" id="auto" disabled>📸 Auto-capture 5</button><button class="btn g" id="upb">🖼 Upload photos</button>
+<input type="file" id="up" accept="image/*" multiple hidden>
+<p class="mu" id="st">Add 3 to 8 clear face photos (different angles, good light).</p>
+<div class="th" id="th"></div><p class="mu">Face samples: <b id="sc">0</b></p>
+<button class="btn" id="sv">💾 Save Student</button><button class="btn g" id="cx" hidden>Cancel edit</button></div>
+<div class="card"><h2>👥 Students</h2><input id="q" type="search" placeholder="Search name, roll or course"><div id="list"></div></div>
+</div></div>
+</main><div id="toast"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+<script src="common.js"></script>
+<script>
+/* Staff accounts: same emails must be in Firestore rules */
+const ROLES={'admin@facemark.com':'Admin','hod@facemark.com':'Head of Department'};
+const auth=firebase.auth(),nr=v=>v.trim().toUpperCase().replace(/[\/\s]+/g,'-');
+let samples=[],stream=null,editing=null,me=null;
+$('#co').innerHTML=['BCA','BBA','B.Com','B.Sc','BA','MCA','MBA','M.Com','Other'].map(c=>`<option>${c}</option>`).join('');
+$('#sm').innerHTML=[1,2,3,4,5,6,7,8].map(n=>`<option value="${n}">Semester ${n}</option>`).join('');
+listen(render);
+
+/* ---- Login (only staff emails) ---- */
+auth.onAuthStateChanged(u=>{
+  if(u&&!ROLES[(u.email||'').toLowerCase()]){$('#err').textContent='This account is not authorised. Only Admin or Head of Department can sign in.';auth.signOut();return}
+  me=u;$('#login').hidden=!!u;$('#panel').hidden=!u;$('#out').hidden=!u;
+  $('#who').textContent=u?'Signed in as '+ROLES[u.email.toLowerCase()]+' • '+u.email:'';
+  if(!u){stopCam();resetForm()}
+});
+$('#lg').onclick=async()=>{$('#err').textContent='';
+  try{await auth.signInWithEmailAndPassword($('#em').value.trim(),$('#pw').value)}
+  catch(e){$('#err').textContent=e.code==='auth/operation-not-allowed'?'Enable Email/Password in Firebase Authentication first.':/invalid|wrong|not-found/.test(e.code)?'Wrong email or password.':e.message}};
+$('#pw').onkeydown=e=>{if(e.key==='Enter')$('#lg').click()};
+$('#out').onclick=()=>auth.signOut();
+
+/* ---- Student list: edit / delete ---- */
+function render(){
+  $('#n1').textContent=students.length;$('#n2').textContent=att.length;
+  const q=$('#q').value.toLowerCase(),f=students.filter(s=>[s.name,s.roll,s.course].join(' ').toLowerCase().includes(q)).sort((a,b)=>a.name.localeCompare(b.name));
+  $('#list').innerHTML=f.map(s=>{const r=report(s);return `<div class="row">${av(s)}<div><b>${esc(s.name)}</b><br><span class="mu">${esc(s.roll)} • ${esc(s.course||'-')} • Sem ${esc(s.sem||'-')}${s.phone?' • '+esc(s.phone):''}</span></div><span class="chip ${r.p<75?'bad':'ok'}">${r.p}%</span><button class="btn g sm" data-e="${esc(s.roll)}">✏</button><button class="btn r sm" data-r="${esc(s.roll)}">🗑</button></div>`}).join('')||'<p class="mu">No students found</p>';
+}
+$('#q').oninput=render;
+$('#list').onclick=e=>{const d=e.target.closest('[data-r]'),ed=e.target.closest('[data-e]');if(d)del(d.dataset.r);if(ed)edit(ed.dataset.e)};
+function edit(r){
+  const s=students.find(z=>z.roll===r);if(!s)return;
+  resetForm();editing=r;$('#nm').value=s.name;$('#rl').value=s.roll;$('#rl').disabled=true;$('#co').value=s.course||'Other';$('#sm').value=s.sem||'1';$('#tel').value=s.phone||'';
+  $('#ft').textContent='✏ Edit Student';$('#fh').hidden=false;$('#fh').textContent='Face data is kept unless you add 3+ new samples.';$('#cx').hidden=false;scrollTo(0,0)}
+function resetForm(){editing=null;['#nm','#rl','#tel'].forEach(i=>$(i).value='');$('#rl').disabled=false;$('#co').selectedIndex=0;$('#sm').selectedIndex=0;
+  samples=[];drawS();$('#ft').textContent='➕ Add Student';$('#fh').hidden=true;$('#cx').hidden=true}
+$('#cx').onclick=resetForm;
+async function del(r){
+  const s=students.find(x=>x.roll===r);
+  if(!confirm('Delete '+(s?s.name:r)+' and ALL their attendance records? This cannot be undone.'))return;
+  try{
+    const q=await db.collection('attendance').where('roll','==',r).get();
+    let b=db.batch(),n=0;
+    for(const d of q.docs){b.delete(d.ref);if(++n%400===0){await b.commit();b=db.batch()}}
+    b.delete(db.collection('students').doc(r));await b.commit();
+    if(editing===r)resetForm();toast('Deleted '+(s?s.name:r)+' and '+q.size+' attendance records');
+  }catch(e){toast('Delete failed: '+e.message)}
+}
+
+/* ---- Camera + samples ---- */
+function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('#cph').hidden=false;$('#cam').textContent='🎥 Start camera';$('#auto').disabled=true}
+const st=m=>$('#st').textContent=m;
+$('#cam').onclick=async()=>{
+  if(stream)return stopCam();
+  $('#cam').disabled=true;
+  try{st('Loading face models (first time takes 10-20 sec)...');await loadModels();
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:640,height:480}});
+    const v=$('#v');v.srcObject=stream;await v.play();$('#cph').hidden=true;$('#cam').textContent='⏹ Stop camera';$('#auto').disabled=false;st('Camera ready. Press Auto-capture.')}
+  catch(e){st('Camera error: '+e.message)}
+  $('#cam').disabled=false};
+async function addSample(el){
+  const r=await faceapi.detectSingleFace(el,opt(320,.4)).withFaceLandmarks().withFaceDescriptor();
+  if(!r)return false;
+  const b=r.detection.box,side=Math.max(b.width,b.height)*1.5,c=document.createElement('canvas');c.width=c.height=96;
+  c.getContext('2d').drawImage(el,b.x+b.width/2-side/2,b.y+b.height/2-side/2,side,side,0,0,96,96);
+  samples.push({d:Array.from(r.descriptor),t:c.toDataURL('image/jpeg',.6)});drawS();return true}
+function drawS(){$('#th').innerHTML=samples.map((s,i)=>`<div class="tn"><img src="${s.t}" alt=""><button data-i="${i}">✕</button></div>`).join('');$('#sc').textContent=samples.length}
+$('#th').onclick=e=>{const b=e.target.closest('[data-i]');if(b){samples.splice(+b.dataset.i,1);drawS()}};
+$('#auto').onclick=async()=>{
+  $('#auto').disabled=true;let got=0,tries=0;
+  while(got<5&&tries<25&&stream&&samples.length<8){tries++;st('Capturing '+(got+1)+'/5: look at the camera, turn slightly');
+    try{if(await addSample($('#v'))){got++;await sleep(600)}else await sleep(300)}catch(e){await sleep(300)}}
+  st(got?'Captured '+got+' samples ✅':'No face found. Improve lighting and face the camera.');$('#auto').disabled=!stream};
+$('#upb').onclick=()=>$('#up').click();
+$('#up').onchange=async e=>{
+  const files=[...e.target.files];e.target.value='';let ok=0;
+  try{st('Loading face models...');await loadModels()}catch(x){return st('Model load failed: '+x.message)}
+  for(const f of files){if(samples.length>=8)break;st('Reading '+f.name+'...');
+    try{const im=await faceapi.bufferToImage(f);if(await addSample(im))ok++;else toast('No face found in '+f.name)}catch(x){toast('Cannot read '+f.name)}}
+  st(ok+' photo(s) added')};
+
+/* ---- Save with duplicate checks ---- */
+function dupFace(descs,except){
+  for(const s of students){if(s.roll===except||!s.d)continue;
+    const old=JSON.parse(s.d).map(a=>new Float32Array(a));
+    for(const n of descs)for(const o of old)if(faceapi.euclideanDistance(n,o)<.45)return s}
+  return null}
+$('#sv').onclick=async()=>{
+  const name=$('#nm').value.trim(),roll=nr($('#rl').value),phone=$('#tel').value.trim(),isNew=!editing;
+  if(name.length<2||!roll)return toast('Enter the student name and roll number');
+  if(phone&&!/^[0-9+\- ]{8,15}$/.test(phone))return toast('Enter a valid phone number');
+  if(isNew&&samples.length<3)return toast('Add at least 3 face samples');
+  if(!isNew&&samples.length&&samples.length<3)return toast('Add 3+ new samples, or none to keep the old face data');
+  $('#sv').disabled=true;
+  try{
+    const ref=db.collection('students').doc(roll),snap=await ref.get();
+    if(isNew&&snap.exists)throw new Error('Roll number '+roll+' is already registered');
+    if(samples.length){await loadModels();const dup=dupFace(samples.map(s=>new Float32Array(s.d)),roll);
+      if(dup)throw new Error('This face is already registered as '+dup.name+' ('+dup.roll+')')}
+    const old=snap.exists?snap.data():{};
+    await ref.set({name,roll,course:$('#co').value,sem:$('#sm').value,phone,ts:old.ts||(snap.exists?0:Date.now()),upd:Date.now(),by:me.email,
+      d:samples.length?JSON.stringify(samples.map(s=>s.d)):old.d,p:samples.length?samples[0].t:(old.p||'')});
+    toast((isNew?'Saved ':'Updated ')+name+' ✅');resetForm();st('Done. Add the next student.');
+  }catch(e){toast(e.message)}
+  $('#sv').disabled=false};
+</script></body></html>
